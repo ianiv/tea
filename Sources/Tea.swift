@@ -43,7 +43,10 @@ enum Tools {
         "/opt/homebrew/bin/rex", "/usr/local/bin/rex",
     ]) ?? "rex"
 
-    static let rexAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.superlogical.rex")
+    // Looked up on each use: a Rex update can move or rename its bundle while Tea runs.
+    static var rexAppURL: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.superlogical.rex")
+    }
 
     // Apps launched from Finder get a minimal PATH; claude and rex may need more.
     static let environment: [String: String] = {
