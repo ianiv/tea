@@ -1436,13 +1436,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let window, windowIsOpen {
             bringForward(window)
         } else if popoverIsShown {
-            NSApp.activate()
+            activate()
         } else {
             // Go by what's on screen, and start fresh: a popover that was dragged away
             // can't be relied on to reopen.
             popover.close()
             popover = makePopover()
-            NSApp.activate()
+            activate()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
     }
@@ -1501,11 +1501,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return p
     }
 
-    // macOS declines NSApp.activate() here while another app is active, leaving the window
-    // raised but without keyboard focus. Opening our own bundle does activate the app.
     private func bringForward(_ window: NSWindow) {
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+        activate()
+    }
+
+    // macOS declines NSApp.activate() while another app is active, leaving the window or
+    // popover raised but without keyboard focus; the first click then activates Tea, and
+    // that activation closes a menu the same click opened. Opening our own bundle does
+    // activate the app.
+    private func activate() {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
@@ -1520,6 +1526,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverShouldDetach(_ popover: NSPopover) -> Bool { !windowIsOpen }
 
     func detachableWindow(for popover: NSPopover) -> NSWindow? { detachedWindow() }
+
+    // A transient popover closes when Tea resigns active, but once one of its menus has
+    // been open AppKit stops doing that, and clicks outside leave it up. Close it here.
+    func applicationDidResignActive(_ notification: Notification) {
+        if popoverIsShown { popover.performClose(nil) }
+    }
 
     func closePopover() {
         popover.performClose(nil)
