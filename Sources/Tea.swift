@@ -1019,6 +1019,7 @@ struct ContentView: View {
 
     let mode: Mode
     @EnvironmentObject var store: AgentStore
+    static let minSize = CGSize(width: 240, height: 200)
     @AppStorage("keepOnTop") private var keepOnTop = false
 
     var body: some View {
@@ -1026,7 +1027,10 @@ struct ContentView: View {
             header
             Divider()
             if store.rows.isEmpty {
+                // Fills the space: with a finite maximum height, SwiftUI clamps the window
+                // to it, which shrank a window restored at launch, before the first refresh.
                 ContentUnavailableView("No Claude sessions", systemImage: "sparkles")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     ScrollView {
@@ -1068,7 +1072,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(minWidth: 240, minHeight: 200)
+        .frame(minWidth: Self.minSize.width, minHeight: Self.minSize.height)
         .background(mode == .window ? WindowLevel(floating: keepOnTop) : nil)
         .background(NoInitialFocus())
         .onAppear { store.viewAppeared() }
@@ -1388,6 +1392,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover = NSPopover()
     private var window: NSWindow?
+    private var windowClosed: NSObjectProtocol?
+    private var terminating = false
     private var badge: AnyCancellable?
     private var exporter: AnyCancellable?
     private let widget: WidgetExporter? = WidgetExporter.isAvailable ? WidgetExporter() : nil
@@ -1426,6 +1432,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         store.start()
+
+        // The list was detached when Tea last quit: reopen the window, without taking
+        // focus from whatever is in use (this may be a login launch).
+        if UserDefaults.standard.bool(forKey: Self.detachedKey) {
+            detachedWindow().orderFrontRegardless()
+        }
+    }
+
+    // Whether the list is in its own window, kept across launches. Set whenever the window
+    // is shown, and cleared only when it's closed, not when Tea quits.
+    private static let detachedKey = "windowDetached"
+
+    func applicationWillTerminate(_ notification: Notification) {
+        terminating = true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -1601,8 +1621,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         bringForward(window)
     }
 
-    // A regular, resizable window, first placed where the popover was.
+    // A regular, resizable window, first placed where the popover was. Every caller shows it.
     private func detachedWindow() -> NSWindow {
+        UserDefaults.standard.set(true, forKey: Self.detachedKey)
         if let window { return window }
         let origin = popover.contentViewController?.view.window?.frame.origin
         let w = NSWindow(
@@ -1613,12 +1634,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         w.title = "Tea"
         w.isReleasedWhenClosed = false
-        w.contentViewController = NSHostingController(
-            rootView: ContentView(mode: .window).environmentObject(store)
-        )
+        let host = NSHostingController(rootView: ContentView(mode: .window).environmentObject(store))
+        // The window's size is its own. By default it follows the content's ideal size, so
+        // it grows as rows load; with only `.minSize` it shrinks to the minimum. Either
+        // way the autosave records that instead of the size you chose.
+        host.sizingOptions = []
+        w.contentViewController = host
+        w.contentMinSize = ContentView.minSize
         w.setContentSize(Self.popoverSize)
-        w.setFrameAutosaveName("TeaWindow")
+        // Read the saved frame before naming the autosave, which can save the current one over it.
         if !w.setFrameUsingName("TeaWindow"), let origin { w.setFrameOrigin(origin) }
+        w.setFrameAutosaveName("TeaWindow")
+        windowClosed = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: w, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.terminating else { return }
+                UserDefaults.standard.set(false, forKey: Self.detachedKey)
+            }
+        }
         window = w
         return w
     }
