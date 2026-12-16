@@ -7,6 +7,15 @@
     <language>en</language>
     <!-- Scripts/release.sh inserts each release below this line, newest first. -->
     <item>
+      <title>Version 0.4</title>
+      <pubDate>Wed, 16 Dec 2026 20:26:31 +0000</pubDate>
+      <sparkle:version>5</sparkle:version>
+      <sparkle:shortVersionString>0.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/ianiv/tea/releases/tag/v0.4</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/ianiv/tea/releases/download/v0.4/Tea-0.4.zip" length="2070256" type="application/octet-stream" sparkle:edSignature="taC8GmQPd1irWXRKvtP6FqqNMA0XNoQtaZELfhEYCACk+GAw3xncts7du+/670HRLJYLqbGoaqHOTxHDBiPKCA=="/>
+    </item>
+    <item>
       <title>Version 0.3.1</title>
       <pubDate>Thu, 03 Dec 2026 22:32:36 +0000</pubDate>
       <sparkle:version>4</sparkle:version>
