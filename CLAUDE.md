@@ -42,7 +42,7 @@ There are no tests, linter or formatter. To verify a change, build it and check 
 | Source | Provides |
 | --- | --- |
 | `~/.claude/sessions/<pid>.json` | Running sessions (`Agent`, via `SessionFiles`): raw live status, and `entrypoint`, used to hide Agent SDK sessions (`sdk*`) |
-| `~/.claude/projects/*/<sessionId>.jsonl` | The latest `custom-title` / `ai-title`, shown instead of a `derived` (folder placeholder) name so cards match the Rex tab (`TranscriptTitles`). A tab the user named in Rex (`RexBlock.tabName`) wins over both |
+| `~/.claude/projects/*/<sessionId>.jsonl` | The latest `custom-title` / `ai-title`, shown instead of a `derived` (folder placeholder) name so cards match the Rex tab; a tab the user named in Rex (`RexBlock.tabName`) wins over both. Also the `pr-link` PRs, shown for sessions that aren't jobs (`Transcripts`, an actor: each file is read whole once, then as it grows) |
 | `~/.claude/jobs/<id>/state.json` | Background jobs (`Agent`), and their state, tempo, summary, linked PRs (`Job`) |
 | `~/.claude/gh-pr-status-cache.json` | PR state, checks and review (`PRStatus`) |
 | `rex ls`, `rex api call session.view`, `rex block call process` / `program_status`, `ps` | Rex panes, their foreground process, and Claude's program status (`RexBlock`) |

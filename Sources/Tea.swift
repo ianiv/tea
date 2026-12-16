@@ -282,55 +282,99 @@ enum SessionFiles {
     }()
 }
 
-// The latest title Claude saved in a session's transcript,
-// ~/.claude/projects/<cwd with non-alphanumerics as "-">/<sessionId>.jsonl: a
-// "custom-title" (from /rename) or "ai-title" line. Claude re-appends these, so the
-// file is read backward from the end until one turns up, then only as it grows.
-final class TranscriptTitles {
-    private struct Entry { var path: String; var scanned: UInt64; var title: String? }
+// What Tea reads from a session's transcript,
+// ~/.claude/projects/<cwd with non-alphanumerics as "-">/<sessionId>.jsonl: the latest
+// title Claude saved, a "custom-title" (from /rename) or "ai-title" line, and the PRs
+// it linked, "pr-link" lines, which an interactive session has no job file to list.
+// PR links can be anywhere, so a file is read whole once, then only as it grows. An
+// actor, because transcripts reach tens of MB and that first read is kept off the main actor.
+actor Transcripts {
+    struct Info { var title: String?; var prURLs: [String] = [] }
+    private struct Entry {
+        var path: String
+        // Bytes read, always up to a line's end, or into a line too long to matter.
+        var scanned: UInt64 = 0
+        var skippingLongLine = false
+        var info = Info()
+    }
     private var entries: [String: Entry] = [:]
-    private static let chunk: UInt64 = 256 * 1024
+    private static let chunk = 4 * 1024 * 1024
+    // Title and PR lines are short; a longer line (such as an inline image) is skipped unread.
+    private static let maxLine = 1024 * 1024
+    private static let markers = [#""type":"custom-title""#, #""type":"ai-title""#, #""type":"pr-link""#].map { Data($0.utf8) }
 
-    func title(sessionId: String, cwd: String) -> String? {
+    func info(sessions: [(sessionId: String, cwd: String)]) -> [String: Info] {
+        var result: [String: Info] = [:]
+        for s in sessions { result[s.sessionId] = info(sessionId: s.sessionId, cwd: s.cwd) }
+        return result
+    }
+
+    private func info(sessionId: String, cwd: String) -> Info? {
         guard let path = entries[sessionId]?.path ?? Self.locate(sessionId: sessionId, cwd: cwd),
               let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? handle.close() }
-        var entry = entries[sessionId] ?? Entry(path: path, scanned: 0, title: nil)
-        guard let size = try? handle.seekToEnd(), size != entry.scanned else { return entry.title }
+        var entry = entries[sessionId] ?? Entry(path: path)
+        guard let size = try? handle.seekToEnd(), size != entry.scanned else { return entry.info }
         // A shrunk file was rewritten: start over.
-        let floor = size < entry.scanned ? 0 : entry.scanned
-        var end = size
-        while end > floor {
-            let start = max(floor, end - min(Self.chunk, end - floor))
-            try? handle.seek(toOffset: start)
-            guard let data = try? handle.read(upToCount: Int(end - start)) else { break }
-            var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-            // The first line may be cut off; leave it for the next chunk back.
-            // A chunk inside one long line (such as an inline image) holds no title.
-            // (A chunk that is one line plus its newline splits into that line and "",
-            // so check what the cut leaves, not the line count, or `end` never moves.)
-            var cut: UInt64 = 0
-            if start > floor {
-                cut = UInt64(lines.removeFirst().count + 1)
-                guard cut < end - start else { end = start; continue }
+        if size < entry.scanned { entry = Entry(path: path) }
+        try? handle.seek(toOffset: entry.scanned)
+        var pending = Data()
+        while let data = try? handle.read(upToCount: Self.chunk), !data.isEmpty {
+            var buffer = pending + data
+            pending = Data()
+            if entry.skippingLongLine {
+                guard let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) else {
+                    entry.scanned += UInt64(buffer.count)
+                    continue
+                }
+                entry.scanned += UInt64(newline - buffer.startIndex + 1)
+                buffer = buffer[(newline + 1)...]
+                entry.skippingLongLine = false
             }
-            if let title = lines.reversed().lazy.compactMap(Self.title(in:)).first {
-                entry.title = title
-                break
+            guard let lastNewline = buffer.lastIndex(of: UInt8(ascii: "\n")) else {
+                if buffer.count > Self.maxLine {
+                    entry.scanned += UInt64(buffer.count)
+                    entry.skippingLongLine = true
+                } else {
+                    pending = buffer
+                }
+                continue
             }
-            end = start + cut
+            Self.scan(buffer[..<lastNewline], into: &entry.info)
+            entry.scanned += UInt64(lastNewline - buffer.startIndex + 1)
+            pending = buffer[(lastNewline + 1)...]
+            if pending.count > Self.maxLine {
+                entry.scanned += UInt64(pending.count)
+                entry.skippingLongLine = true
+                pending = Data()
+            }
         }
-        entry.scanned = size
+        // An unfinished last line is left for the next read.
         entries[sessionId] = entry
-        return entry.title
+        return entry.info
     }
 
-    private static func title(in line: Data.SubSequence) -> String? {
-        let custom = Data(#""type":"custom-title""#.utf8), ai = Data(#""type":"ai-title""#.utf8)
-        guard line.range(of: custom) != nil || line.range(of: ai) != nil,
-              let d = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { return nil }
-        let title = (d["customTitle"] as? String) ?? (d["aiTitle"] as? String)
-        return title?.isEmpty == false ? title : nil
+    // Finds the marked lines in complete lines, without splitting the rest.
+    private static func scan(_ text: Data, into info: inout Info) {
+        var hits: [(Data.Index, Data.Index)] = []
+        for marker in markers {
+            var from = text.startIndex
+            while let r = text.range(of: marker, in: from..<text.endIndex) {
+                let start = text[..<r.lowerBound].lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? text.startIndex
+                let end = text[r.upperBound...].firstIndex(of: UInt8(ascii: "\n")) ?? text.endIndex
+                hits.append((start, end))
+                from = end
+            }
+        }
+        // In file order, so the last title wins and PRs keep the order they were linked in.
+        for (start, end) in hits.sorted(by: { $0.0 < $1.0 }) {
+            guard let d = try? JSONSerialization.jsonObject(with: Data(text[start..<end])) as? [String: Any] else { continue }
+            if let url = d["prUrl"] as? String {
+                if !info.prURLs.contains(url) { info.prURLs.append(url) }
+            } else if let title = (d["customTitle"] as? String) ?? (d["aiTitle"] as? String), !title.isEmpty {
+                info.title = title
+            }
+        }
     }
 
     private static func locate(sessionId: String, cwd: String) -> String? {
@@ -515,7 +559,7 @@ final class AgentStore: ObservableObject {
     }
 
     private var sessionIds: [String: String] = [:] // label -> id
-    private let titles = TranscriptTitles()
+    private let transcripts = Transcripts()
     private var current: Task<Void, Never>?
     private var timer: Timer?
     private var noticeTask: Task<Void, Never>?
@@ -583,6 +627,7 @@ final class AgentStore: ObservableObject {
 
         let prCache = (readJSON("\(Tools.claudeDir)/gh-pr-status-cache.json") as? [String: Any] ?? [:])
             .compactMapValues { $0 as? [String: Any] }
+        let transcriptInfo = await transcripts.info(sessions: agents.map { ($0.sessionId, $0.cwd) })
 
         rows = agents.map { agent in
             // Match the Rex tab: a name given to the tab, else Claude's title.
@@ -590,11 +635,14 @@ final class AgentStore: ObservableObject {
             let block = Self.findBlock(for: agent, in: blocks)
             if let tabName = block?.tabName {
                 agent.name = tabName
-            } else if agent.nameIsDerived, let title = titles.title(sessionId: agent.sessionId, cwd: agent.cwd) {
+            } else if agent.nameIsDerived, let title = transcriptInfo[agent.sessionId]?.title {
                 agent.name = title
             }
             let job = agent.id.flatMap { Job(id: $0) }
-            let prs = (job?.prURLs ?? []).compactMap { url in
+            // A job lists its PRs, as the agents view shows them; any other session has
+            // only the ones its transcript linked.
+            let prURLs = job?.prURLs ?? transcriptInfo[agent.sessionId]?.prURLs ?? []
+            let prs = prURLs.compactMap { url in
                 prCache[url].flatMap { PRStatus(url: url, $0) } ?? PRStatus(url: url)
             }
             return Self.makeRow(agent: agent, block: block, job: job, prs: prs)
