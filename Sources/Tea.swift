@@ -527,7 +527,10 @@ struct Row: Identifiable {
     let message: String
     let prs: [PRStatus]
 
-    var id: String { agent.sessionId }
+    // Unique per process, not per session: `claude --resume` of a session that is still
+    // open elsewhere gives two live rows with one sessionId, and ForEach with duplicate
+    // IDs leaves a blank gap where one of the cards should be.
+    var id: String { "\(agent.sessionId)|\(agent.pid.map(String.init) ?? "")|\(agent.id ?? "")" }
 
     var location: String {
         if let block { return block.sessionLabel }

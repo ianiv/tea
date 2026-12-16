@@ -192,7 +192,8 @@ struct ListView: View {
                     .frame(maxWidth: .infinity)
                 Spacer()
             } else {
-                ForEach(Array(shown.enumerated()), id: \.element.id) { i, row in
+                // By position: a session open in two processes gives two rows with one ID.
+                ForEach(Array(shown.enumerated()), id: \.offset) { i, row in
                     if headers && (i == 0 || shown[i - 1].group != row.group) {
                         Text(row.group.title)
                             .font(.caption2.weight(.semibold))
